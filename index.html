@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบเช็คฟิล์มนอกเวลา หน่วยงานรังสีวิทยา โรงพยาบาลสีคิ้ว</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Recharts -->
+    <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+    <script src="https://unpkg.com/recharts@2.1.9/umd/Recharts.min.js"></script>
+
+    <!-- SheetJS for Excel Export -->
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#1e3a8a', // blue-900
+                        secondary: '#3b82f6', // blue-500
+                        accent: '#eff6ff', // blue-50
+                        skh: '#0f766e', // สีเขียวโรงพยาบาล (teal) นำมาผสมผสาน
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&display=swap');
+        body { font-family: 'Sarabun', sans-serif; background-color: #f8fafc; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+        const { PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer } = window.Recharts || {};
+
+        // --- Mock Data (ข้อมูลจำลองสำหรับทดสอบระบบ) ---
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const initialData = [
+            { id: 1, filmDate: '2026-05-01', isChecked: true, checker: 'นงนภัส', checkDate: '2026-05-02', remark: '-', shift: '-' },
+            { id: 2, filmDate: '2026-05-02', isChecked: true, checker: 'นงนภัส', checkDate: '2026-05-03', remark: '-', shift: '-' },
+            { id: 3, filmDate: '2026-05-07', isChecked: true, checker: 'นงนภัส', checkDate: '2026-05-08', remark: 'HN 660324306 Motion Artifact ชัด', shift: 'เวรบ่าย' },
+            { id: 4, filmDate: '2026-05-19', isChecked: false, checker: 'สมหญิง', checkDate: '2026-05-20', remark: 'HN490119570 Lt.Knee (Lateral) ภาพ flip', shift: 'เวรดึก' },
+        ];
+
+        const App = () => {
+            const [records, setRecords] = useState([]);
+            const [isLoading, setIsLoading] = useState(true);
+            const [currentMonth, setCurrentMonth] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+            const [filter, setFilter] = useState('all'); // all, problem, unrecorded, remark
+            const [searchHN, setSearchHN] = useState('');
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [editingRecord, setEditingRecord] = useState(null);
+            
+            // Form State ให้สอดคล้องกับ Google Sheet
+            const [formData, setFormData] = useState({
+                id: null,
+                filmDate: new Date().toISOString().slice(0, 10),
+                checkDate: new Date().toISOString().slice(0, 10),
+                isChecked: true,
+                checker: '',
+                remark: '-',
+                shift: '-'
+            });
+
+            // จำลองการโหลดข้อมูล หรือดึงจาก GAS
+            useEffect(() => {
+                if (typeof google !== 'undefined' && google.script) {
+                    // ทำงานบน GAS
+                    google.script.run.withSuccessHandler((data) => {
+                        setRecords(data);
+                        setIsLoading(false);
+                    }).getSheetData();
+                } else {
+                    // ทำงานบน Browser ปกติ (Preview)
+                    setTimeout(() => {
+                        setRecords(initialData);
+                        setIsLoading(false);
+                    }, 500);
+                }
+            }, []);
+
+            // --- Derived State & Logic ---
+            const daysInMonth = (year, month) => new Date(year, month, 0).getDate();
+            const firstDayOfMonth = (year, month) => new Date(year, month - 1, 1).getDay();
+
+            const year = parseInt(currentMonth.split('-')[0]);
+            const month = parseInt(currentMonth.split('-')[1]);
+            const totalDays = daysInMonth(year, month);
+            const startDay = firstDayOfMonth(year, month);
+
+            // Filter Records based on criteria
+            const filteredRecords = useMemo(() => {
+                return records.filter(record => {
+                    // แปลงรูปแบบวันที่ในกรณีที่ดึงมาจาก Sheet เป็น Date object
+                    let rDate = record.filmDate;
+                    if (typeof rDate !== 'string') {
+                        try { rDate = new Date(rDate).toISOString().slice(0, 10); } catch (e) { rDate = ''; }
+                    }
+
+                    const recordMonth = rDate.slice(0, 7);
+                    if (recordMonth !== currentMonth) return false;
+
+                    const matchSearch = searchHN === '' || (record.remark && record.remark.toLowerCase().includes(searchHN.toLowerCase()));
+                    if (!matchSearch) return false;
+
+                    if (filter === 'problem') {
+                        return (record.remark !== '-' && record.remark.trim() !== '') || record.isChecked === false;
+                    }
+                    if (filter === 'remark') {
+                        return record.remark !== '-' && record.remark.trim() !== '';
+                    }
+                    
+                    return true;
+                });
+            }, [records, currentMonth, filter, searchHN]);
+
+            // Calendar Data Generation
+            const calendarDays = useMemo(() => {
+                const days = [];
+                for (let i = 0; i < startDay; i++) {
+                    days.push(null);
+                }
+                for (let i = 1; i <= totalDays; i++) {
+                    const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(i).padStart(2, '0')}`;
+                    // หาข้อมูลของวันที่นั้น
+                    const record = records.find(r => {
+                        let rDate = r.filmDate;
+                        if (typeof rDate !== 'string') {
+                            try { rDate = new Date(rDate).toISOString().slice(0, 10); } catch(e){}
+                        }
+                        return rDate === dateStr;
+                    });
+                    days.push({ day: i, date: dateStr, record });
+                }
+                return days;
+            }, [year, month, totalDays, startDay, records]);
+
+            // Statistics
+            const stats = useMemo(() => {
+                let checked = 0;
+                let problems = 0;
+                calendarDays.forEach(d => {
+                    if (d && d.record) {
+                        checked++;
+                        if ((d.record.remark !== '-' && d.record.remark !== '') || !d.record.isChecked) {
+                            problems++;
+                        }
+                    }
+                });
+                return {
+                    total: totalDays,
+                    checked,
+                    unrecorded: totalDays - checked,
+                    problems
+                };
+            }, [calendarDays, totalDays]);
+
+            // Chart Data
+            const chartData = [
+                { name: 'ปกติ', value: stats.checked - stats.problems, color: '#3b82f6' },
+                { name: 'มีปัญหา/หมายเหตุ', value: stats.problems, color: '#ef4444' },
+                { name: 'ยังไม่บันทึก', value: stats.unrecorded, color: '#94a3b8' },
+            ];
+
+            // --- Handlers ---
+            const handleOpenModal = (record = null, date = null) => {
+                if (record) {
+                    // Format date for input type="date"
+                    let fDate = record.filmDate;
+                    let cDate = record.checkDate;
+                    if(typeof fDate !== 'string') fDate = new Date(fDate).toISOString().slice(0,10);
+                    if(typeof cDate !== 'string') cDate = new Date(cDate).toISOString().slice(0,10);
+
+                    setEditingRecord(record);
+                    setFormData({ ...record, filmDate: fDate, checkDate: cDate });
+                } else {
+                    setEditingRecord(null);
+                    setFormData({
+                        id: Date.now().toString(), // สร้าง ID ใหม่
+                        filmDate: date || new Date().toISOString().slice(0, 10),
+                        checkDate: new Date().toISOString().slice(0, 10),
+                        isChecked: true,
+                        checker: '',
+                        remark: '-',
+                        shift: '-'
+                    });
+                }
+                setIsModalOpen(true);
+            };
+
+            const handleSave = (e) => {
+                e.preventDefault();
+                setIsLoading(true);
+                setIsModalOpen(false);
+
+                // หากไม่มีปัญหาให้ล้างค่าเวรทิ้ง
+                let finalData = { ...formData };
+                if (finalData.remark === '-' || finalData.remark.trim() === '') {
+                    finalData.shift = '-';
+                }
+
+                if (typeof google !== 'undefined' && google.script) {
+                    google.script.run.withSuccessHandler((updatedData) => {
+                        setRecords(updatedData);
+                        setIsLoading(false);
+                    }).saveRecord(finalData);
+                } else {
+                    // Preview Mode
+                    setTimeout(() => {
+                        if (editingRecord) {
+                            setRecords(records.map(r => r.id === editingRecord.id ? finalData : r));
+                        } else {
+                            // ตรวจสอบวันซ้ำใน Preview
+                            const existing = records.find(r => r.filmDate === finalData.filmDate);
+                            if(existing) {
+                                alert('วันที่นี้มีการบันทึกแล้ว จะทำการแทนที่ข้อมูลเดิม');
+                                setRecords(records.map(r => r.filmDate === finalData.filmDate ? finalData : r));
+                            } else {
+                                setRecords([...records, finalData]);
+                            }
+                        }
+                        setIsLoading(false);
+                    }, 500);
+                }
+            };
+
+            const handleDelete = (id) => {
+                if (window.confirm('คุณต้องการลบข้อมูลการเช็คฟิล์มนี้ใช่หรือไม่?')) {
+                    setIsLoading(true);
+                    if (typeof google !== 'undefined' && google.script) {
+                        google.script.run.withSuccessHandler((updatedData) => {
+                            setRecords(updatedData);
+                            setIsLoading(false);
+                        }).deleteRecord(id);
+                    } else {
+                        setTimeout(() => {
+                            setRecords(records.filter(r => r.id !== id));
+                            setIsLoading(false);
+                        }, 500);
+                    }
+                }
+            };
+
+            const exportToExcel = () => {
+                const dataToExport = records
+                    .filter(r => {
+                        let rDate = r.filmDate;
+                        if (typeof rDate !== 'string') {
+                            try { rDate = new Date(rDate).toISOString().slice(0, 7); } catch(e){}
+                        } else {
+                            rDate = rDate.slice(0,7);
+                        }
+                        return rDate === currentMonth;
+                    })
+                    .map(r => ({
+                        'ว/ด/ป ของฟิล์ม': r.filmDate,
+                        'วันที่เช็ค': r.checkDate,
+                        'Marker ถูกข้าง/ตำแหน่ง': r.isChecked ? 'TRUE' : 'FALSE',
+                        'ผู้เช็ค': r.checker,
+                        'เวรเกิดเหตุ': r.shift !== '-' ? r.shift : '',
+                        'หมายเหตุ/ปัญหา': r.remark
+                    }));
+                
+                const worksheet = XLSX.utils.json_to_sheet(dataToExport);
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, `ข้อมูลเดือน_${currentMonth}`);
+                XLSX.writeFile(workbook, `ตารางเช็คฟิล์มนอกเวลา_${currentMonth}.xlsx`);
+            };
+
+            // Icons Set
+            const Icons = {
+                Calendar: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>,
+                Search: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>,
+                Filter: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"></path></svg>,
+                Alert: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>,
+                Check: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>,
+                Plus: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"></path></svg>,
+                Download: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>,
+                Moon: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>,
+                Sun: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+            };
+
+            return (
+                <div className="flex h-screen bg-slate-50 font-sans text-slate-800">
+                    
+                    {/* Sidebar */}
+                    <div className="w-72 bg-primary text-white flex flex-col shadow-xl z-10">
+                        <div className="p-5 flex items-center gap-3 border-b border-blue-800 bg-blue-950">
+                            <div className="bg-white text-primary p-2 rounded-lg">
+                                <Icons.Check />
+                            </div>
+                            <div>
+                                <h1 className="font-bold text-base leading-tight">ระบบเช็คฟิล์มนอกเวลา</h1>
+                                <p className="text-xs text-blue-300">รังสีวิทยา รพ.สีคิ้ว</p>
+                            </div>
+                        </div>
+
+                        <div className="p-4 flex-1 overflow-y-auto custom-scrollbar">
+                            <div className="space-y-5">
+                                {/* Month Filter */}
+                                <div>
+                                    <label className="text-xs text-blue-200 uppercase tracking-wider mb-2 block font-medium">เลือกเดือนที่ปฏิบัติงาน</label>
+                                    <input 
+                                        type="month" 
+                                        value={currentMonth}
+                                        onChange={(e) => setCurrentMonth(e.target.value)}
+                                        className="w-full p-2.5 bg-blue-800 border border-blue-700 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-secondary"
+                                    />
+                                </div>
+
+                                {/* Filters Menu */}
+                                <div>
+                                    <label className="text-xs text-blue-200 uppercase tracking-wider mb-2 block font-medium">ตัวกรองข้อมูล</label>
+                                    <div className="space-y-1.5">
+                                        <button onClick={() => setFilter('all')} className={`w-full flex items-center gap-3 p-3 rounded-lg transition-colors text-sm ${filter === 'all' ? 'bg-secondary text-white font-medium' : 'hover:bg-blue-800 text-blue-100'}`}>
+                                            <Icons.Calendar /> ปฏิทิน / ทั้งหมดในเดือน
+                                        </button>
+                                        <button onClick={() => setFilter('problem')} className={`w-full flex items-center gap-3 p-3 rounded-lg transition-colors text-sm ${filter === 'problem' ? 'bg-red-500 text-white font-medium' : 'hover:bg-blue-800 text-blue-100'}`}>
+                                            <Icons.Alert /> ฟิล์มที่มีปัญหา (รวมเวรบ่าย/ดึก)
+                                        </button>
+                                        <button onClick={() => setFilter('remark')} className={`w-full flex items-center gap-3 p-3 rounded-lg transition-colors text-sm ${filter === 'remark' ? 'bg-orange-500 text-white font-medium' : 'hover:bg-blue-800 text-blue-100'}`}>
+                                            <Icons.Filter /> เฉพาะที่บันทึกหมายเหตุ
+                                        </button>
+                                        <button onClick={() => setFilter('unrecorded')} className={`w-full flex items-center gap-3 p-3 rounded-lg transition-colors text-sm ${filter === 'unrecorded' ? 'bg-slate-600 text-white font-medium' : 'hover:bg-blue-800 text-blue-100'}`}>
+                                            <Icons.Filter /> วันที่ยังไม่ได้บันทึก
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* Search */}
+                                <div>
+                                    <label className="text-xs text-blue-200 uppercase tracking-wider mb-2 block font-medium">ค้นหาผู้ป่วย (HN / หมายเหตุ)</label>
+                                    <div className="relative">
+                                        <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-blue-300">
+                                            <Icons.Search />
+                                        </span>
+                                        <input 
+                                            type="text" 
+                                            placeholder="กรอก HN ค้นหา..." 
+                                            value={searchHN}
+                                            onChange={(e) => setSearchHN(e.target.value)}
+                                            className="w-full py-2.5 pl-10 pr-3 bg-blue-800 border border-blue-700 rounded-lg text-white placeholder-blue-300 focus:outline-none focus:ring-2 focus:ring-secondary text-sm"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="p-4 border-t border-blue-800">
+                            <button 
+                                onClick={exportToExcel}
+                                className="w-full flex items-center justify-center gap-2 bg-green-600 hover:bg-green-500 text-white p-3 rounded-lg transition-colors font-medium text-sm"
+                            >
+                                <Icons.Download /> ดึงข้อมูล Excel (Export)
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Main Content */}
+                    <div className="flex-1 flex flex-col h-screen overflow-hidden relative">
+                        
+                        {/* Loading Overlay */}
+                        {isLoading && (
+                            <div className="absolute inset-0 bg-white/70 backdrop-blur-sm z-40 flex items-center justify-center">
+                                <div className="flex flex-col items-center gap-3 text-primary">
+                                    <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin"></div>
+                                    <p className="font-semibold">กำลังโหลดข้อมูล...</p>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Header */}
+                        <header className="bg-white shadow-sm p-4 flex justify-between items-center z-0 px-6">
+                            <h2 className="text-xl md:text-2xl font-bold text-primary">Dashboard ประจำเดือน {new Date(year, month - 1).toLocaleDateString('th-TH', { month: 'long', year: 'numeric' })}</h2>
+                            <button 
+                                onClick={() => handleOpenModal()}
+                                className="flex items-center gap-2 bg-primary hover:bg-blue-800 text-white px-5 py-2.5 rounded-lg shadow transition-colors font-medium text-sm md:text-base"
+                            >
+                                <Icons.Plus /> บันทึกเช็คลิสต์ใหม่
+                            </button>
+                        </header>
+
+                        {/* Content Scrollable */}
+                        <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
+                            
+                            {/* Stats Widgets */}
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6 mb-8">
+                                <div className="bg-white rounded-xl p-4 md:p-5 border-l-4 border-blue-500 shadow-sm flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs md:text-sm text-slate-500 mb-1">จำนวนวันทั้งหมด</p>
+                                        <p className="text-xl md:text-2xl font-bold text-slate-800">{stats.total} วัน</p>
+                                    </div>
+                                    <div className="p-2 md:p-3 bg-blue-50 text-blue-600 rounded-full"><Icons.Calendar /></div>
+                                </div>
+                                <div className="bg-white rounded-xl p-4 md:p-5 border-l-4 border-green-500 shadow-sm flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs md:text-sm text-slate-500 mb-1">บันทึกแล้ว</p>
+                                        <p className="text-xl md:text-2xl font-bold text-slate-800">{stats.checked} วัน</p>
+                                    </div>
+                                    <div className="p-2 md:p-3 bg-green-50 text-green-600 rounded-full"><Icons.Check /></div>
+                                </div>
+                                <div className="bg-white rounded-xl p-4 md:p-5 border-l-4 border-red-500 shadow-sm flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs md:text-sm text-slate-500 mb-1">พบปัญหา/หมายเหตุ</p>
+                                        <p className="text-xl md:text-2xl font-bold text-red-600">{stats.problems} เคส</p>
+                                    </div>
+                                    <div className="p-2 md:p-3 bg-red-50 text-red-600 rounded-full"><Icons.Alert /></div>
+                                </div>
+                                <div className="bg-white rounded-xl p-4 md:p-5 border-l-4 border-slate-400 shadow-sm flex items-center justify-between">
+                                    <div>
+                                        <p className="text-xs md:text-sm text-slate-500 mb-1">ยังไม่บันทึก</p>
+                                        <p className="text-xl md:text-2xl font-bold text-slate-600">{stats.unrecorded} วัน</p>
+                                    </div>
+                                    <div className="p-2 md:p-3 bg-slate-100 text-slate-500 rounded-full"><Icons.Filter /></div>
+                                </div>
+                            </div>
+
+                            {/* Main Grid View */}
+                            {filter === 'unrecorded' ? (
+                                // View for Unrecorded Days
+                                <div className="bg-white rounded-xl shadow-sm p-6 border border-slate-100">
+                                    <h3 className="text-lg font-bold text-primary mb-4 border-b pb-2">วันที่ยังไม่มีการบันทึกข้อมูล</h3>
+                                    <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                                        {calendarDays.filter(d => d && !d.record).map((d, i) => (
+                                            <button 
+                                                key={i}
+                                                onClick={() => handleOpenModal(null, d.date)}
+                                                className="bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 p-4 rounded-lg text-center transition-colors group flex flex-col items-center justify-center h-24"
+                                            >
+                                                <span className="block text-2xl font-bold text-slate-600 group-hover:text-blue-600">{d.day}</span>
+                                                <span className="text-xs text-slate-400 mt-1">คลิกเพื่อบันทึก</span>
+                                            </button>
+                                        ))}
+                                        {calendarDays.filter(d => d && !d.record).length === 0 && (
+                                            <div className="col-span-full text-center py-10 text-green-600 font-medium">
+                                                <Icons.Check /> เยี่ยมมาก! บันทึกข้อมูลครบทุกวันแล้วในเดือนนี้
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            ) : filter === 'all' && searchHN === '' ? (
+                                // Calendar View (Default)
+                                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                                    <div className="lg:col-span-2 bg-white rounded-xl shadow-sm p-6 border border-slate-100">
+                                        <h3 className="text-lg font-bold text-primary mb-4 flex items-center justify-between">
+                                            <span>ปฏิทินการเช็คฟิล์ม (คลิกวันที่เพื่อดู/แก้ไข)</span>
+                                            <div className="flex gap-3 text-xs font-normal">
+                                                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-green-100 border border-green-400"></span> ปกติ</span>
+                                                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-red-50 border border-red-300"></span> มีปัญหา</span>
+                                                <span className="flex items-center gap-1"><span className="w-3 h-3 rounded-full bg-slate-50 border border-slate-200"></span> ว่าง</span>
+                                            </div>
+                                        </h3>
+                                        
+                                        <div className="grid grid-cols-7 gap-1 md:gap-2 mb-2">
+                                            {['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'].map((day, i) => (
+                                                <div key={i} className="text-center font-bold text-slate-500 text-sm py-2">{day}</div>
+                                            ))}
+                                        </div>
+                                        
+                                        <div className="grid grid-cols-7 gap-1 md:gap-2">
+                                            {calendarDays.map((d, index) => {
+                                                if (!d) return <div key={index} className="p-2 opacity-0"></div>;
+                                                
+                                                let bgColor = "bg-slate-50 hover:bg-slate-100 border-slate-200";
+                                                let textColor = "text-slate-600";
+                                                let hasProblem = false;
+                                                let shiftIcon = null;
+
+                                                if (d.record) {
+                                                    if ((d.record.remark !== '-' && d.record.remark !== '') || !d.record.isChecked) {
+                                                        bgColor = "bg-red-50 hover:bg-red-100 border-red-200";
+                                                        textColor = "text-red-700";
+                                                        hasProblem = true;
+                                                        if (d.record.shift === 'เวรบ่าย') shiftIcon = <Icons.Sun />;
+                                                        if (d.record.shift === 'เวรดึก') shiftIcon = <Icons.Moon />;
+                                                    } else {
+                                                        bgColor = "bg-green-50 hover:bg-green-100 border-green-300";
+                                                        textColor = "text-green-700";
+                                                    }
+                                                }
+
+                                                return (
+                                                    <div 
+                                                        key={index} 
+                                                        onClick={() => d.record ? handleOpenModal(d.record) : handleOpenModal(null, d.date)}
+                                                        className={`border rounded-lg p-1.5 md:p-2 h-20 md:h-24 cursor-pointer transition-all flex flex-col ${bgColor}`}
+                                                    >
+                                                        <div className="flex justify-between items-start">
+                                                            <span className={`font-bold ${textColor}`}>{d.day}</span>
+                                                            {d.record && !hasProblem && <span className="text-green-500"><Icons.Check /></span>}
+                                                            {shiftIcon && <span className="text-orange-500 opacity-70" title={d.record.shift}>{shiftIcon}</span>}
+                                                        </div>
+                                                        {d.record && (
+                                                            <div className="mt-auto">
+                                                                <div className="text-[10px] md:text-xs truncate text-slate-600 font-medium border-t border-black/5 pt-1 mt-1">{d.record.checker}</div>
+                                                                {hasProblem && <div className="text-[9px] md:text-[10px] bg-red-200 text-red-800 px-1 rounded truncate mt-0.5" title={d.record.remark}>{d.record.remark}</div>}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    {/* Dashboard Diagrams */}
+                                    <div className="space-y-6">
+                                        <div className="bg-white rounded-xl shadow-sm p-6 border border-slate-100">
+                                            <h3 className="text-lg font-bold text-primary mb-4 text-center">สัดส่วนข้อมูลเดือนนี้</h3>
+                                            <div className="h-64">
+                                                {window.Recharts ? (
+                                                    <ResponsiveContainer width="100%" height="100%">
+                                                        <PieChart>
+                                                            <Pie data={chartData} cx="50%" cy="50%" innerRadius={60} outerRadius={80} paddingAngle={5} dataKey="value">
+                                                                {chartData.map((entry, index) => (
+                                                                    <Cell key={`cell-${index}`} fill={entry.color} />
+                                                                ))}
+                                                            </Pie>
+                                                            <Tooltip />
+                                                            <Legend />
+                                                        </PieChart>
+                                                    </ResponsiveContainer>
+                                                ) : (
+                                                    <div className="flex h-full items-center justify-center text-slate-400 text-sm">
+                                                        กำลังโหลดกราฟ...
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            ) : (
+                                // Table View (For Filters or Search Results)
+                                <div className="bg-white rounded-xl shadow-sm overflow-hidden border border-slate-100">
+                                    <div className="p-4 border-b bg-slate-50 flex justify-between items-center">
+                                        <h3 className="font-bold text-primary">
+                                            {searchHN !== '' ? `ผลการค้นหา: "${searchHN}"` : 'รายการที่พบปัญหา / หมายเหตุ'}
+                                        </h3>
+                                        <span className="bg-blue-100 text-blue-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">{filteredRecords.length} รายการ</span>
+                                    </div>
+                                    <div className="overflow-x-auto">
+                                        <table className="w-full text-sm text-left">
+                                            <thead className="text-xs text-slate-600 uppercase bg-slate-100 border-b">
+                                                <tr>
+                                                    <th className="px-5 py-3">ว/ด/ป ฟิล์ม</th>
+                                                    <th className="px-5 py-3">วันที่เช็ค</th>
+                                                    <th className="px-5 py-3 text-center">Marker ตรง/ถูกต้อง</th>
+                                                    <th className="px-5 py-3">ผู้เช็ค</th>
+                                                    <th className="px-5 py-3">เวรเกิดเหตุ</th>
+                                                    <th className="px-5 py-3 w-1/3">หมายเหตุ / ปัญหา</th>
+                                                    <th className="px-5 py-3 text-right">จัดการ</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {filteredRecords.length > 0 ? filteredRecords.map((record) => (
+                                                    <tr key={record.id} className="bg-white border-b hover:bg-slate-50">
+                                                        <td className="px-5 py-3 font-medium whitespace-nowrap">{record.filmDate}</td>
+                                                        <td className="px-5 py-3 text-slate-500 whitespace-nowrap">{record.checkDate}</td>
+                                                        <td className="px-5 py-3 text-center">
+                                                            {record.isChecked ? <span className="text-green-500 font-bold">✔</span> : <span className="text-red-500 font-bold">✘</span>}
+                                                        </td>
+                                                        <td className="px-5 py-3">{record.checker}</td>
+                                                        <td className="px-5 py-3">
+                                                            {record.shift === 'เวรบ่าย' ? <span className="text-orange-600 bg-orange-50 px-2 py-1 rounded text-xs">บ่าย</span> : 
+                                                             record.shift === 'เวรดึก' ? <span className="text-blue-600 bg-blue-50 px-2 py-1 rounded text-xs">ดึก</span> : '-'}
+                                                        </td>
+                                                        <td className="px-5 py-3 text-red-600">{record.remark}</td>
+                                                        <td className="px-5 py-3 text-right whitespace-nowrap">
+                                                            <button onClick={() => handleOpenModal(record)} className="text-secondary hover:text-blue-800 font-medium mr-3">แก้ไข</button>
+                                                            <button onClick={() => handleDelete(record.id)} className="text-red-500 hover:text-red-700 font-medium">ลบ</button>
+                                                        </td>
+                                                    </tr>
+                                                )) : (
+                                                    <tr>
+                                                        <td colSpan="7" className="px-6 py-10 text-center text-slate-500">ไม่พบข้อมูลที่ตรงกับเงื่อนไข</td>
+                                                    </tr>
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Modal Form */}
+                    {isModalOpen && (
+                        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                            <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden animate-[fadeIn_0.2s_ease-out]">
+                                <div className="bg-primary text-white p-4 flex justify-between items-center">
+                                    <h3 className="font-bold text-lg">{editingRecord ? 'แก้ไขข้อมูลการเช็คฟิล์ม' : 'บันทึกข้อมูลแบบฟอร์มเช็คฟิล์ม'}</h3>
+                                    <button onClick={() => setIsModalOpen(false)} className="text-blue-200 hover:text-white">&times;</button>
+                                </div>
+                                <form onSubmit={handleSave} className="p-5 md:p-6 space-y-4">
+                                    <div className="grid grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-sm font-medium text-slate-700 mb-1">ว/ด/ป ของฟิล์ม</label>
+                                            <input 
+                                                type="date" 
+                                                required
+                                                value={formData.filmDate}
+                                                onChange={(e) => setFormData({...formData, filmDate: e.target.value})}
+                                                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-secondary focus:border-secondary outline-none text-sm"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium text-slate-700 mb-1">วันที่ทำการเช็ค</label>
+                                            <input 
+                                                type="date" 
+                                                required
+                                                value={formData.checkDate}
+                                                onChange={(e) => setFormData({...formData, checkDate: e.target.value})}
+                                                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-secondary focus:border-secondary outline-none text-sm bg-slate-50"
+                                            />
+                                        </div>
+                                    </div>
+                                    
+                                    <div>
+                                        <label className="block text-sm font-medium text-slate-700 mb-1">ชื่อผู้บันทึก / ผู้เช็ค</label>
+                                        <input 
+                                            type="text" 
+                                            required
+                                            placeholder="เช่น นงนภัส"
+                                            value={formData.checker}
+                                            onChange={(e) => setFormData({...formData, checker: e.target.value})}
+                                            className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-secondary focus:border-secondary outline-none text-sm"
+                                        />
+                                    </div>
+
+                                    <div className={`flex items-center gap-2 p-3 rounded-lg border transition-colors ${formData.isChecked ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
+                                        <input 
+                                            type="checkbox" 
+                                            id="isChecked"
+                                            checked={formData.isChecked}
+                                            onChange={(e) => setFormData({...formData, isChecked: e.target.checked})}
+                                            className="w-5 h-5 text-secondary rounded focus:ring-secondary cursor-pointer"
+                                        />
+                                        <label htmlFor="isChecked" className="font-medium text-slate-800 cursor-pointer flex-1">
+                                            Marker ถูกข้าง/ถูกตำแหน่ง เรียบร้อยแล้ว
+                                        </label>
+                                    </div>
+                                    
+                                    <div className="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-3">
+                                        <div>
+                                            <label className="block text-sm font-medium text-slate-700 mb-1 text-red-600">หมายเหตุ / ปัญหาที่พบ (ใส่ HN หากมีปัญหา)</label>
+                                            <textarea 
+                                                rows="2"
+                                                placeholder="ระบุ HN และปัญหา เช่น HN 123456 ภาพเบลอ (หากไม่มีให้ใส่ -)"
+                                                value={formData.remark}
+                                                onChange={(e) => setFormData({...formData, remark: e.target.value})}
+                                                className="w-full p-2.5 border border-slate-300 rounded-lg focus:ring-2 focus:ring-red-400 focus:border-red-400 outline-none resize-none text-sm"
+                                            ></textarea>
+                                        </div>
+
+                                        {/* Shift Selector - จะมีผลชัดเจนถ้ากรอกหมายเหตุ */}
+                                        <div>
+                                            <label className="block text-sm font-medium text-slate-700 mb-2">เวรเกิดเหตุ (กรณีมีปัญหา)</label>
+                                            <div className="flex gap-4">
+                                                <label className="flex items-center gap-2 cursor-pointer">
+                                                    <input type="radio" name="shift" value="-" checked={formData.shift === '-'} onChange={(e) => setFormData({...formData, shift: e.target.value})} className="text-secondary focus:ring-secondary" />
+                                                    <span className="text-sm">ไม่มีปัญหา (-)</span>
+                                                </label>
+                                                <label className="flex items-center gap-2 cursor-pointer">
+                                                    <input type="radio" name="shift" value="เวรบ่าย" checked={formData.shift === 'เวรบ่าย'} onChange={(e) => setFormData({...formData, shift: e.target.value})} className="text-orange-500 focus:ring-orange-500" />
+                                                    <span className="text-sm text-orange-700 font-medium">เวรบ่าย</span>
+                                                </label>
+                                                <label className="flex items-center gap-2 cursor-pointer">
+                                                    <input type="radio" name="shift" value="เวรดึก" checked={formData.shift === 'เวรดึก'} onChange={(e) => setFormData({...formData, shift: e.target.value})} className="text-blue-600 focus:ring-blue-600" />
+                                                    <span className="text-sm text-blue-700 font-medium">เวรดึก</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    
+                                    <div className="pt-4 flex gap-3">
+                                        <button 
+                                            type="button" 
+                                            onClick={() => setIsModalOpen(false)}
+                                            className="flex-1 px-4 py-2.5 border border-slate-300 text-slate-700 rounded-lg hover:bg-slate-100 font-medium transition-colors"
+                                        >
+                                            ยกเลิก
+                                        </button>
+                                        <button 
+                                            type="submit" 
+                                            className="flex-1 px-4 py-2.5 bg-primary text-white rounded-lg hover:bg-blue-800 font-medium shadow-sm transition-colors"
+                                        >
+                                            {editingRecord ? 'บันทึกการแก้ไข' : 'บันทึกข้อมูล'}
+                                        </button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
