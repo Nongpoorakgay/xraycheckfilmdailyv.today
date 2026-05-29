@@ -44,4 +44,4 @@ function deleteRecord(id) {
   return getSheetData();
 }
 
-หลังจาก Deploy เป็น Web App อย่าลืมอนุญาตสิทธิ์การเข้าถึง (Authorization) ด้วยนะครับ ถ้าติดขัดขั้นตอนการเอาขึ้น Google Sheets สามารถสอบถามต่อได้เลยครับ
+
